@@ -3,6 +3,10 @@ import type { DungeonGuildPublicState } from "../protocol.js";
 import { box, createMiniature, cylinder, disposeObjects, material, mesh, orb, type Miniature } from "./miniatures.js";
 import { createAdventurer } from "./adventurers.js";
 
+function readPerformanceMode(): boolean {
+  return typeof document !== "undefined" && document.documentElement.getAttribute("data-opl-performance-mode") === "1";
+}
+
 /** A persistent host-only diorama. Gameplay and outcomes remain server-authoritative. */
 export class DungeonScene {
   readonly element = document.createElement("div");
@@ -14,7 +18,10 @@ export class DungeonScene {
   private readonly right = new T.Group();
   private readonly flames: T.Mesh[] = [];
   private readonly torchLights: T.PointLight[] = [];
+  private readonly sun: T.DirectionalLight;
+  private dust: T.Points | undefined;
   private readonly reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  private performanceMode = readPerformanceMode();
   private figure: Miniature | undefined;
   private modelKey = "";
   private revealKey = -1;
@@ -24,6 +31,7 @@ export class DungeonScene {
   private pulseAt = -Infinity;
   private playId: string | undefined;
   private lastFrame = 0;
+  private pendingRafId: number | null = null;
   private disposed = false;
   private ready = true;
   private width = 0;
@@ -35,9 +43,14 @@ export class DungeonScene {
   constructor(private readonly mode: "dungeon" | "party" = "dungeon") {
     this.element.className = "dg-three-stage";
     this.element.setAttribute("role", "img");
-    this.renderer = new T.WebGLRenderer({ antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
-    this.renderer.shadowMap.enabled = true;
+    this.performanceMode = readPerformanceMode();
+    this.renderer = new T.WebGLRenderer({
+      antialias: !this.performanceMode,
+      alpha: true,
+      powerPreference: "high-performance"
+    });
+    this.renderer.setPixelRatio(this.performanceMode ? 0.75 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.shadowMap.enabled = !this.performanceMode;
     this.renderer.shadowMap.type = T.PCFSoftShadowMap;
     this.renderer.toneMapping = T.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
@@ -47,10 +60,11 @@ export class DungeonScene {
     this.scene.fog = new T.Fog("#282728", 12, 25);
     this.scene.add(new T.HemisphereLight("#bdd0d6", "#4e3424", 2));
     const sun = new T.DirectionalLight("#ffe1ac", 3.5);
-    sun.position.set(-3, 7, 6); sun.castShadow = true;
+    sun.position.set(-3, 7, 6); sun.castShadow = !this.performanceMode;
     sun.shadow.mapSize.set(1024, 1024);
     Object.assign(sun.shadow.camera, { left: -5, right: 5, top: 6, bottom: -4, near: .1, far: 20 });
     sun.shadow.normalBias = .035; this.scene.add(sun);
+    this.sun = sun;
     const rim = new T.DirectionalLight("#95b9d3", 2.4); rim.position.set(3, 4, -4); this.scene.add(rim);
     if (mode === "dungeon") this.buildDungeon();
     else this.scene.add(this.party);
@@ -58,7 +72,8 @@ export class DungeonScene {
     this.renderer.domElement.addEventListener("webglcontextlost", this.onContextLost);
     this.renderer.domElement.addEventListener("webglcontextrestored", this.onContextRestored);
     this.reducedMotion.addEventListener("change", this.onMotionChange);
-    this.renderer.setAnimationLoop(this.frame);
+    window.addEventListener("opl:performance-mode-change", this.onPerfModeChange);
+    this.applyPerformanceMode();
   }
 
   private buildDungeon(): void {
@@ -115,7 +130,51 @@ export class DungeonScene {
     const dust = new Float32Array(32 * 3);
     for (let i = 0; i < 32; i++) dust.set([Math.sin(i * 8.3) * 2.6, .3 + (i % 13) * .23, Math.cos(i * 4.7) * 1.2], i * 3);
     const geometry = new T.BufferGeometry(); geometry.setAttribute("position", new T.BufferAttribute(dust, 3));
-    this.scene.add(new T.Points(geometry, new T.PointsMaterial({ color: "#dfbb7c", size: .025, transparent: true, opacity: .45 })));
+    this.dust = new T.Points(geometry, new T.PointsMaterial({ color: "#dfbb7c", size: .025, transparent: true, opacity: .45 }));
+    this.scene.add(this.dust);
+  }
+
+  private isOnDemand(): boolean {
+    return this.reducedMotion.matches || this.performanceMode;
+  }
+
+  private applyPerformanceMode(): void {
+    this.renderer.setPixelRatio(this.performanceMode ? 0.75 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.shadowMap.enabled = !this.performanceMode;
+    this.sun.castShadow = !this.performanceMode;
+    if (!this.performanceMode) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    for (const light of this.torchLights) {
+      light.intensity = this.performanceMode ? 0 : 7;
+    }
+    if (this.dust) {
+      this.dust.visible = !this.performanceMode;
+    }
+    this.needsRender = true;
+    this.syncLoopMode();
+  }
+
+  private syncLoopMode(): void {
+    if (this.disposed) return;
+    if (this.isOnDemand()) {
+      this.renderer.setAnimationLoop(null);
+      this.scheduleOnDemandRender();
+    } else {
+      if (this.pendingRafId !== null) {
+        cancelAnimationFrame(this.pendingRafId);
+        this.pendingRafId = null;
+      }
+      this.renderer.setAnimationLoop(this.frame);
+    }
+  }
+
+  private scheduleOnDemandRender(): void {
+    if (this.disposed || !this.ready || !this.isOnDemand() || this.pendingRafId !== null) return;
+    this.pendingRafId = requestAnimationFrame((now) => {
+      this.pendingRafId = null;
+      this.frame(now);
+    });
   }
 
   update(state: DungeonGuildPublicState, en: boolean): void {
@@ -158,6 +217,7 @@ export class DungeonScene {
       ? `3D dungeon: ${card ? card.title : "closed wooden door"}`
       : `3D-Dungeon: ${card ? card.title : "geschlossene Holztür"}`);
     this.resize();
+    this.scheduleOnDemandRender();
   }
 
   private resize(): void {
@@ -166,13 +226,14 @@ export class DungeonScene {
     this.width = w; this.height = h;
     this.needsRender = true;
     this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.scheduleOnDemandRender();
   }
 
   private frame = (now: number): void => {
     if (this.disposed || !this.ready || !this.element.isConnected || document.hidden) return;
-    // Decorative scene runs at 30fps; idle reduced-motion scenes only redraw on updates/resizes.
-    if (now - this.lastFrame < 32) return;
-    const still = this.reducedMotion.matches;
+    const still = this.isOnDemand();
+    // Decorative scene runs at 30fps; idle reduced-motion / perf-mode scenes only redraw on updates/resizes.
+    if (!still && now - this.lastFrame < 32) return;
     if (still && !this.needsRender) return;
     this.needsRender = false;
     this.lastFrame = now;
@@ -187,7 +248,7 @@ export class DungeonScene {
     this.party.rotation.y = Math.sin(time * .5) * .04;
     this.flames.forEach((flame, i) => {
       flame.scale.y = 1.8 + Math.sin(time * 8 + i * 2) * .18;
-      this.torchLights[i].intensity = 7 + Math.sin(time * 6.3 + i) * .65;
+      this.torchLights[i].intensity = this.performanceMode ? 0 : (still ? 7 : 7 + Math.sin(time * 6.3 + i) * .65);
     });
     const figure = this.figure;
     if (figure) {
@@ -214,14 +275,30 @@ export class DungeonScene {
     this.ready = true; this.element.hidden = false;
     this.needsRender = true;
     this.element.parentElement?.classList.add("has-three");
+    this.scheduleOnDemandRender();
   };
-  private onMotionChange = (): void => { this.needsRender = true; };
+  private onMotionChange = (): void => {
+    this.needsRender = true;
+    this.syncLoopMode();
+  };
+  private onPerfModeChange = (event: Event): void => {
+    const enabled = Boolean((event as CustomEvent<{ enabled?: boolean }>).detail?.enabled);
+    if (enabled === this.performanceMode) return;
+    this.performanceMode = enabled;
+    this.applyPerformanceMode();
+  };
 
   dispose(): void {
-    this.disposed = true; this.renderer.setAnimationLoop(null); this.observer.disconnect();
+    this.disposed = true;
+    if (this.pendingRafId !== null) {
+      cancelAnimationFrame(this.pendingRafId);
+      this.pendingRafId = null;
+    }
+    this.renderer.setAnimationLoop(null); this.observer.disconnect();
     this.renderer.domElement.removeEventListener("webglcontextlost", this.onContextLost);
     this.renderer.domElement.removeEventListener("webglcontextrestored", this.onContextRestored);
     this.reducedMotion.removeEventListener("change", this.onMotionChange);
+    window.removeEventListener("opl:performance-mode-change", this.onPerfModeChange);
     disposeObjects(this.scene);
     this.scene.traverse((node) => { if (node instanceof T.DirectionalLight || node instanceof T.PointLight) node.shadow.dispose(); });
     this.renderer.dispose(); this.renderer.forceContextLoss(); this.element.remove();

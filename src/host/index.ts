@@ -281,16 +281,28 @@ export function mountDungeonGuildHost(rootInput: unknown, source: HostGameStateS
   let dungeon: DungeonScene | null | undefined;
   let party: DungeonScene | null | undefined;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let clockTimer: ReturnType<typeof setInterval> | undefined;
+  const stopClock = () => {
+    if (clockTimer !== undefined) {
+      clearInterval(clockTimer);
+      clockTimer = undefined;
+    }
+  };
   const updateClock = () => {
     const events = previous?.escapeEvents ?? (previous?.lastEscape ? [previous.lastEscape] : []);
+    const elapsed = Date.now() - rollStartedAt;
+    const rolling = !reducedMotion && elapsed < 1200;
     for (const die of Array.from(root.querySelectorAll<HTMLElement>(".dg-die"))) {
       const event = events.find((entry) => entry.id === die.dataset.escapeId); if (!event) continue;
-      const elapsed = Date.now() - rollStartedAt;
-      const rolling = !reducedMotion && elapsed < 1200;
       die.dataset.face = String(rolling ? Math.floor(elapsed / 80) % 6 + 1 : event.roll);
       const escape = die.closest<HTMLElement>(".dg-escape");
       escape?.classList.toggle("is-rolling", rolling); escape?.setAttribute("aria-busy", String(rolling));
     }
+    if (!rolling) stopClock();
+  };
+  const startClock = () => {
+    if (reducedMotion || clockTimer !== undefined) return;
+    clockTimer = setInterval(updateClock, 80);
   };
   const render = (next: unknown) => {
     const app = next as HostState;
@@ -338,11 +350,13 @@ export function mountDungeonGuildHost(rootInput: unknown, source: HostGameStateS
     root.replaceChildren(styleNode, ...Array.from(wrapper.childNodes));
     previous = state;
     updateClock();
+    if (!reducedMotion && escape && now - rollStartedAt < 1200) {
+      startClock();
+    }
   };
   render(source.getState());
   const unsubscribe = source.subscribe(render);
-  const clockTimer = setInterval(updateClock, 80);
-  return () => { unsubscribe(); clearInterval(clockTimer); if (escapeSoundTimer) clearTimeout(escapeSoundTimer); dungeon?.dispose(); party?.dispose(); root.replaceChildren(); };
+  return () => { unsubscribe(); stopClock(); if (escapeSoundTimer) clearTimeout(escapeSoundTimer); dungeon?.dispose(); party?.dispose(); root.replaceChildren(); };
 }
 
 export const hostGame: HostGame = { id: dungeonGuildManifest.id, mountDom: mountDungeonGuildHost };

@@ -475,28 +475,43 @@ function rulesFor(language: SupportedLanguage, state: GuildState) {
 function stack(id: string, label: string, cards: GuildCard[], kind: CardTableStackState["kind"], faceDown: boolean, en: boolean): CardTableStackState {
   return { id, label, count: cards.length, cards: faceDown ? [] : cards.slice(-4).reverse().map((card) => cardFace(card, en)), kind, faceDown, layout: "pile" };
 }
-function buildPublic(state: GuildState, context: ServerGameContext): DungeonGuildPublicState {
+function buildPublic(state: GuildState, context: ServerGameContext, viewerPlayerId?: string): DungeonGuildPublicState {
   const active = current(state);
   const en = context.language !== "de";
-  const players = state.players.map((p) => ({ id: p.id, name: p.name, color: p.color, connected: p.connected, dead: p.dead, level: p.level, classCard: p.classCard ? publicCard(p.classCard, en) : null, raceCard: p.raceCard ? publicCard(p.raceCard, en) : null, equipment: p.equipment.map((card) => publicCard(card, en)), handCount: p.hand.length, strength: gearStrength(p) }));
-  const stacks = [stack("door-draw", en ? "Doors" : "Türen", state.doorDeck, "draw", true, en), stack("door-discard", en ? "Door discard" : "Tür-Ablage", state.doorDiscard, "discard", false, en), stack("treasure-draw", en ? "Treasure" : "Schätze", state.treasureDeck, "draw", true, en), stack("treasure-discard", en ? "Loot discard" : "Beute-Ablage", state.treasureDiscard, "discard", false, en), ...state.players.map((p) => ({ id: `equipment-${p.id}`, label: `${p.name}: ${en ? "Gear" : "Ausrüstung"}`, count: p.equipment.length + Number(Boolean(p.classCard)) + Number(Boolean(p.raceCard)), cards: [...p.equipment, ...(p.classCard ? [p.classCard] : []), ...(p.raceCard ? [p.raceCard] : [])].map((card) => cardFace(card, en)), kind: "zone" as const, faceDown: false, layout: "spread" as const }))];
+  const forHost = viewerPlayerId === undefined;
+  const players = state.players.map((p) => ({
+    id: p.id,
+    name: p.name,
+    color: p.color,
+    connected: p.connected,
+    dead: p.dead,
+    level: p.level,
+    classCard: (forHost || p.id === viewerPlayerId) && p.classCard ? publicCard(p.classCard, en) : null,
+    raceCard: (forHost || p.id === viewerPlayerId) && p.raceCard ? publicCard(p.raceCard, en) : null,
+    equipment: forHost || p.id === viewerPlayerId ? p.equipment.map((card) => publicCard(card, en)) : [],
+    handCount: p.hand.length,
+    strength: gearStrength(p)
+  }));
+  const stacks = forHost
+    ? [stack("door-draw", en ? "Doors" : "Türen", state.doorDeck, "draw", true, en), stack("door-discard", en ? "Door discard" : "Tür-Ablage", state.doorDiscard, "discard", false, en), stack("treasure-draw", en ? "Treasure" : "Schätze", state.treasureDeck, "draw", true, en), stack("treasure-discard", en ? "Loot discard" : "Beute-Ablage", state.treasureDiscard, "discard", false, en), ...state.players.map((p) => ({ id: `equipment-${p.id}`, label: `${p.name}: ${en ? "Gear" : "Ausrüstung"}`, count: p.equipment.length + Number(Boolean(p.classCard)) + Number(Boolean(p.raceCard)), cards: [...p.equipment, ...(p.classCard ? [p.classCard] : []), ...(p.raceCard ? [p.raceCard] : [])].map((card) => cardFace(card, en)), kind: "zone" as const, faceDown: false, layout: "spread" as const }))]
+    : [];
   const actions = (playerId: string) => availableActions(state, playerId, en);
   return {
-    rulesetId: "dungeon-guild", title: en ? "Dungeon Guild" : "Dungeon-Gilde", deckLabel: en ? "Doors & treasure" : "Tür- & Schatzkarten", backStyle: "diamond", cardStyle: "modern", rules: rulesFor(context.language, state), allowWinningHelp: state.allowWinningHelp, fastPlay: state.fastPlay,
-    seats: players.map((p) => ({ playerId: p.id, name: p.name, color: p.color, connected: p.connected, handCount: p.handCount, score: p.level, isActive: p.id === active.id })), stacks,
-    activePlayerId: active.id, activePlayerName: active.name, direction: 1, turnNumber: state.turnNumber, hostActions: actions(active.id), conditionLabel: ({ door: ["Tür öffnen", "Open door"], combat: ["Kampf", "Combat"], help: ["Hilfe gesucht", "Asking for help"], main: ["Vorbereiten", "Prepare"], loot: ["Beute", "Loot"], finished: ["Spielende", "Game over"] })[state.stage][en ? 1 : 0], statusMessage: state.message, log: [],
+    rulesetId: "dungeon-guild", title: en ? "Dungeon Guild" : "Dungeon-Gilde", deckLabel: en ? "Doors & treasure" : "Tür- & Schatzkarten", backStyle: "diamond", cardStyle: "modern", rules: forHost ? rulesFor(context.language, state) : [], allowWinningHelp: state.allowWinningHelp, fastPlay: state.fastPlay,
+    seats: forHost ? players.map((p) => ({ playerId: p.id, name: p.name, color: p.color, connected: p.connected, handCount: p.handCount, score: p.level, isActive: p.id === active.id })) : [], stacks,
+    activePlayerId: active.id, activePlayerName: active.name, direction: 1, turnNumber: state.turnNumber, hostActions: forHost ? actions(active.id) : [], conditionLabel: ({ door: ["Tür öffnen", "Open door"], combat: ["Kampf", "Combat"], help: ["Hilfe gesucht", "Asking for help"], main: ["Vorbereiten", "Prepare"], loot: ["Beute", "Loot"], finished: ["Spielende", "Game over"] })[state.stage][en ? 1 : 0], statusMessage: state.message, log: [],
     gameOver: state.phase === "locked", winnerPlayerId: state.winnerId, winnerName: players.find((p) => p.id === state.winnerId)?.name, stage: state.stage, players,
-    currentMonster: state.currentMonster ? publicCard(state.currentMonster, en) : null, revealedDoorCard: state.revealedDoorCard ? publicCard(state.revealedDoorCard, en) : null,
-    doorRevealNumber: state.doorRevealNumber ?? 0, tablePlays: (state.tablePlays ?? []).map((play) => ({ ...play, card: publicCard(play.card, en) })), lastEscape: state.lastEscape ?? null,
+    currentMonster: forHost && state.currentMonster ? publicCard(state.currentMonster, en) : null, revealedDoorCard: forHost && state.revealedDoorCard ? publicCard(state.revealedDoorCard, en) : null,
+    doorRevealNumber: state.doorRevealNumber ?? 0, tablePlays: forHost ? (state.tablePlays ?? []).map((play) => ({ ...play, card: publicCard(play.card, en) })) : [], lastEscape: forHost ? (state.lastEscape ?? null) : null,
     partyBonuses: state.partyBonuses ?? 0, monsterBonuses: state.monsterBonuses, partyStrength: partyStrength(state), monsterStrength: monsterStrength(state), combatPending: state.combatPending, combatRevision: state.combatRevision, combatPassed: state.combatPassed, combatWaiting: state.combatPending ? waitingPlayers(state) : [], helpOffers: state.helpOffers, helperId: state.helperId,
-    helperName: players.find((p) => p.id === state.helperId)?.name ?? null, helperOffer: state.helperOffer, escapeEvents: state.escapeEvents, faceDownLoot: state.faceDownLoot.length, message: state.message
+    helperName: players.find((p) => p.id === state.helperId)?.name ?? null, helperOffer: state.helperOffer, escapeEvents: forHost ? state.escapeEvents : [], faceDownLoot: state.faceDownLoot.length, message: state.message
   };
 }
 function buildController(state: GuildState, context: ServerGameContext, playerId: string) {
-  const publicState = buildPublic(state, context); const player = state.players.find((p) => p.id === playerId);
+  const publicState = buildPublic(state, context, playerId); const player = state.players.find((p) => p.id === playerId);
   const ownHand = player?.hand ?? []; const actions = availableActions(state, playerId, context.language !== "de");
   const mayAct = state.phase === "playing" && Boolean(player && !player.dead);
   const en = context.language !== "de";
-  return { ...publicState, rules: [], canAct: mayAct, actions, pendingChoiceCardIds: [], hand: ownHand.map((card) => ({ ...cardFace(card, en), playable: Boolean(player && canPlay(state, player, card)), guildCard: publicCard(card, en) })), privateNote: player ? `${en ? "Level" : "Stufe"} ${player.level} · ${en ? "Strength" : "Kampfstärke"} ${gearStrength(player)}` : undefined, ownLevel: player?.level ?? 1, ownStrength: player ? gearStrength(player) : 0, ownHand: ownHand.map((card) => publicCard(card, en)), currentPlayerId: playerId };
+  return { ...publicState, canAct: mayAct, actions, pendingChoiceCardIds: [], hand: ownHand.map((card) => ({ ...cardFace(card, en), playable: Boolean(player && canPlay(state, player, card)), guildCard: publicCard(card, en) })), privateNote: player ? `${en ? "Level" : "Stufe"} ${player.level} · ${en ? "Strength" : "Kampfstärke"} ${gearStrength(player)}` : undefined, ownLevel: player?.level ?? 1, ownStrength: player ? gearStrength(player) : 0, ownHand: ownHand.map((card) => publicCard(card, en)), currentPlayerId: playerId };
 }
 export default serverGame;

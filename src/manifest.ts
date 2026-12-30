@@ -16,6 +16,7 @@ export const dungeonGuildManifest = {
   roundCompletionMode: "wait_for_ready",
   scoreScope: "game",
   ownsScreens: ["round_intro", "result"],
+  broadcast: { reliableState: true },
   phaseDurations: { roundIntroMs: 1_500, countdownMs: 1_000, resultMs: 5_000, scoreboardMs: 5_000 },
   visual: { accent: "#a86537", icon: "cards", eyebrow: "Dungeon & Beute" },
   audio: { track: { profile: "gentle", bpm: 98, rootMidi: 52, masterGain: 0.1 } },
